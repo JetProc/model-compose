@@ -422,3 +422,18 @@ class TestNestedReferences:
         assert result.exit_code == exit_code, result.output
         if exit_code:
             assert "job 'outer'.do.steps[1].do.component: References non-existent component 'missing'" in result.output
+
+    @pytest.mark.parametrize("nested", [True, False])
+    @pytest.mark.parametrize("components, diagnostic", [
+        ([], "component: Uses default component but no components are defined"),
+        ([{"id": "client", "type": "http-client", "actions": []}],
+         "action: Uses default action but component 'client' has no actions"),
+    ])
+    def test_empty_default_choices(self, nested, components, diagnostic):
+        leaf = {"type": "component"}
+        job = {"type": "pipeline", "steps": [leaf]} if nested else leaf
+        config = _build_config(components, [{"id": "wf", "jobs": [{"id": "outer", **job}]}])
+        path = "workflow 'wf'.job 'outer'" + (".steps[0]" if nested else "")
+        assert WorkflowValidator(config.workflows[0], config.components).validate() == [
+            f"{path}.{diagnostic}"
+        ]

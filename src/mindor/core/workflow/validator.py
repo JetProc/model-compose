@@ -54,10 +54,11 @@ class WorkflowValidator:
             _, component = self.component_resolver.resolve(component, raise_on_error=False)
             if component is None:
                 if job.component == "__default__":
-                    self.errors.append(
-                        f"{path}.component: Uses default component but multiple components exist "
-                        f"and none has 'default: true'"
+                    reason = (
+                        "multiple components exist and none has 'default: true'"
+                        if self.component_resolver.components else "no components are defined"
                     )
+                    self.errors.append(f"{path}.component: Uses default component but {reason}")
                 else:
                     self.errors.append(
                         f"{path}.component: References non-existent component '{job.component}'"
@@ -69,9 +70,12 @@ class WorkflowValidator:
             return
 
         if job.action == "__default__":
+            reason = (
+                "multiple actions and none has 'default: true'"
+                if component.actions else "no actions"
+            )
             self.errors.append(
-                f"{path}.action: Uses default action but component '{component.id}' "
-                f"has multiple actions and none has 'default: true'"
+                f"{path}.action: Uses default action but component '{component.id}' has {reason}"
             )
         else:
             self.errors.append(
