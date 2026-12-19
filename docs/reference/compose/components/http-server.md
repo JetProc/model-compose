@@ -214,15 +214,15 @@ component:
     path: /async-task
     method: POST
     body:
-      task_id: ${generate_id}
+      task_id: ${context.run_id}
       callback_url: https://myapp.com/callback
       data: ${input.data}
     completion:
       type: callback
-      wait_for: ${response.task_id}
+      wait_for: ${context.run_id}
       timeout: 5m
     output:
-      result: ${response.result}
+      result: ${result}
 ```
 
 **Callback Configuration:**

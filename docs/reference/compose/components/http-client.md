@@ -214,7 +214,7 @@ component:
       wait_for: ${response.job_id}
       timeout: 5m
     output:
-      result: ${response.result}
+      result: ${result}
 ```
 
 **Callback Configuration:**
