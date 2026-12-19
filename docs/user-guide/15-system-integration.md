@@ -1058,6 +1058,7 @@ component:
   completion:
     type: callback
     wait_for: ${context.run_id}
+    timeout: 5m
 
 workflow:
   title: SSH Tunnel Gateway Example
@@ -1065,6 +1066,8 @@ workflow:
   input: ${input}
   output: ${output}
 ```
+
+For `http-client` and `http-server`, `completion.timeout` starts when the callback is registered. Use seconds or a duration such as `30s` or `5m`. Omit it or use zero to wait indefinitely. Expiry raises `TimeoutError`. Give each attempt, including retries, a unique ID so a late callback cannot complete another attempt. Deliver the callback to the process that registered it.
 
 **Environment variable setup:**
 

@@ -10,9 +10,10 @@ from mindor.core.foundation.variable.renderer import VariableRenderer
 from mindor.core.foundation.variable.scalar import ScalarValueRenderer, ScalarT, ScalarCaster
 from ..base import ListenerService, ListenerType, register_listener
 from threading import Lock
-import asyncio
+import asyncio, math
 
 if TYPE_CHECKING:
+    from mindor.core.component.context import ComponentActionContext
     from fastapi import FastAPI, APIRouter, Request
     from fastapi.responses import Response
     import uvicorn
@@ -121,13 +122,21 @@ class HttpCallbackListener(ListenerService):
                 callback_id = await item.render_variable(callback.identify_by) if callback.identify_by else "__callback__"
                 future: asyncio.Future = self._get_pending_future(callback_id)
 
-                if future:
-                    if succeeded:
-                        future.set_result((await item.render_variable(callback.result)) if callback.result else item.body)
-                    else:
-                        future.set_exception(RuntimeError(f"Task failed for '{callback_id}'"))
+                if future is None or future.done():
+                    continue
 
-                    self._remove_pending_future(callback_id)
+                result = item.body
+                if succeeded and callback.result:
+                    result = await item.render_variable(callback.result)
+
+                # Rendering may have yielded to another delivery or waiter cleanup.
+                if not self._remove_pending_future(callback_id, future) or future.done():
+                    continue
+
+                if succeeded:
+                    future.set_result(result)
+                else:
+                    future.set_exception(RuntimeError(f"Task failed for '{callback_id}'"))
 
             return Response(status_code=200)
 
@@ -175,11 +184,51 @@ class HttpCallbackListener(ListenerService):
         with self._pending_futures_lock:
             return self._pending_futures.get(id)
 
-    def _remove_pending_future(self, id: str) -> None:
-        with self._pending_futures_lock:
-            self._pending_futures.pop(id, None)
+    @classmethod
+    def _remove_pending_future(cls, id: str, future: asyncio.Future) -> bool:
+        with cls._pending_futures_lock:
+            if cls._pending_futures.get(id) is not future:
+                return False
+            del cls._pending_futures[id]
+            return True
 
     @classmethod
     def register_pending_future(cls, id: str, future: asyncio.Future) -> None:
         with cls._pending_futures_lock:
+            current = cls._pending_futures.get(id)
+            if current is not None and not current.done():
+                raise RuntimeError(f"Already waiting for callback '{id}'")
             cls._pending_futures[id] = future
+
+    @classmethod
+    async def _wait_for_callback(
+        cls, id: str, context: ComponentActionContext, timeout: Optional[Union[str, int, float]]
+    ) -> Any:
+        seconds = None
+        if timeout is not None:
+            try:
+                seconds = await context.render_scalar(timeout, "time") if isinstance(timeout, str) else float(timeout)
+            except (TypeError, ValueError, OverflowError) as error:
+                raise ValueError(f"Invalid callback completion.timeout: {timeout!r}") from error
+            if not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0:
+                raise ValueError("Callback completion.timeout must be a finite non-negative duration")
+
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        timer = None
+
+        def expire() -> None:
+            if not future.done():
+                future.set_exception(TimeoutError(f"Callback '{id}' timed out after {seconds}s"))
+
+        cls.register_pending_future(id, future)
+        try:
+            if seconds:
+                timer = loop.call_later(seconds, expire)
+            return await future
+        finally:
+            if timer is not None:
+                timer.cancel()
+            cls._remove_pending_future(id, future)
+            if not future.done():
+                future.cancel()

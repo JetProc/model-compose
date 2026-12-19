@@ -43,6 +43,7 @@ component:
     completion:
       type: callback
       wait_for: ${context.run_id}
+      timeout: 5m
     output:
       task_id: ${response.task_id}
       result: ${result as json}

@@ -1,6 +1,6 @@
 from typing import Type, Union, Literal, Optional, Dict, List, Tuple, Set, Annotated, Any
 from enum import Enum
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictFloat, StrictInt
 from pydantic import model_validator
 from mindor.dsl.schema.transport.http import HttpEventStreamFormat
 from .common import CommonActionConfig
@@ -36,6 +36,7 @@ class HttpServerPollingCompletionConfig(HttpServerCommonCompletionConfig):
 class HttpServerCallbackCompletionConfig(HttpServerCommonCompletionConfig):
     type: Literal[HttpServerCompletionType.CALLBACK]
     wait_for: Optional[str] = Field(default=None, description="Callback identifier this action waits on for asynchronous completion.")
+    timeout: Optional[Union[str, StrictInt, StrictFloat]] = Field(default=None, description="Callback wait in seconds or a duration string. Omit or set to zero to wait indefinitely.")
 
 HttpServerCompletionConfig = Annotated[ 
     Union[

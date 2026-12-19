@@ -85,11 +85,8 @@ class HttpClientPollingCompletion(HttpClientCompletion):
 
 class HttpClientCallbackCompletion(HttpClientCompletion):
     async def run(self, context: ComponentActionContext, client: HttpClient) -> Any:
-        callback_id = await context.render_variable(self.config.wait_for)
-        future: asyncio.Future = asyncio.get_running_loop().create_future()
-        HttpCallbackListener.register_pending_future(callback_id, future)
-
-        return await future
+        callback_id = await context.render_variable(self.config.wait_for) if self.config.wait_for is not None else "__callback__"
+        return await HttpCallbackListener._wait_for_callback(callback_id, context, self.config.timeout)
 
 class HttpClientAction(ComponentAction):
     config: HttpClientActionConfig

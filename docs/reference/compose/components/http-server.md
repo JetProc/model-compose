@@ -220,6 +220,7 @@ component:
     completion:
       type: callback
       wait_for: ${response.task_id}
+      timeout: 5m
     output:
       result: ${response.result}
 ```
@@ -230,6 +231,9 @@ component:
 |-------|------|---------|-------------|
 | `type` | string | **required** | Must be `callback` |
 | `wait_for` | string | `null` | Callback identifier to wait for |
+| `timeout` | number or string | `null` | Seconds or a duration such as `30s` or `5m` from callback registration. Zero or omission allows an unlimited wait. |
+
+When the wait expires, the action raises `TimeoutError`. Use a unique ID for each attempt, including retries. A late callback can complete a new wait that reuses its ID. Waiters are local to the process that registered them.
 
 ## Stream Formats
 
