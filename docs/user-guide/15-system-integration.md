@@ -1070,6 +1070,8 @@ workflow:
 
 For `http-client` and `http-server`, `completion.timeout` starts when the callback is registered. Use seconds or a duration such as `30s` or `5m`. Omit it or use zero to wait indefinitely. Expiry raises `TimeoutError`. Give each attempt, including retries, a unique ID so a late callback cannot complete another attempt. Deliver the callback to the process that registered it.
 
+The action checks the timeout before sending the request. Use a fixed duration or an expression based on `input` or `context`, such as `${input.limit | 30s}`. A timeout cannot use `response`, even with a fallback. `wait_for` can use `${response.task_id}` after submission. Invalid, negative or nonfinite values and nonzero duration strings that round to zero are rejected.
+
 **Environment variable setup:**
 
 ```bash

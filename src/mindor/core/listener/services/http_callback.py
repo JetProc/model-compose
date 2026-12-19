@@ -8,9 +8,10 @@ from mindor.core.utils.transport.http_request import parse_request_body, parse_o
 from mindor.core.utils.uvicorn import create_uvicorn_server
 from mindor.core.foundation.variable.renderer import VariableRenderer
 from mindor.core.foundation.variable.scalar import ScalarValueRenderer, ScalarT, ScalarCaster
+from mindor.core.foundation.variable.time import parse_time
 from ..base import ListenerService, ListenerType, register_listener
 from threading import Lock
-import asyncio, math
+import asyncio, math, re
 
 if TYPE_CHECKING:
     from mindor.core.component.context import ComponentActionContext
@@ -200,19 +201,37 @@ class HttpCallbackListener(ListenerService):
                 raise RuntimeError(f"Already waiting for callback '{id}'")
             cls._pending_futures[id] = future
 
-    @classmethod
-    async def _wait_for_callback(
-        cls, id: str, context: ComponentActionContext, timeout: Optional[Union[str, int, float]]
-    ) -> Any:
-        seconds = None
-        if timeout is not None:
-            try:
-                seconds = await context.render_scalar(timeout, "time") if isinstance(timeout, str) else float(timeout)
-            except (TypeError, ValueError, OverflowError) as error:
-                raise ValueError(f"Invalid callback completion.timeout: {timeout!r}") from error
-            if not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0:
-                raise ValueError("Callback completion.timeout must be a finite non-negative duration")
+    @staticmethod
+    async def _resolve_timeout(
+        context: ComponentActionContext, timeout: Union[str, int, float]
+    ) -> float:
+        if isinstance(timeout, str):
+            for source in re.findall(r"\$\{\s*([^\s.\[|}]+)", timeout):
+                if source not in ("input", "context"):
+                    raise ValueError("Callback completion.timeout only supports input and context expressions")
 
+        def duration(value: Any) -> float:
+            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                raise ValueError
+            if not isinstance(value, str):
+                return float(value)
+
+            seconds = parse_time(value)
+            # timedelta rounds sub-microsecond durations to zero, which would disable expiry.
+            if seconds == 0 and re.search(r"[1-9]", value.lower().split("e", 1)[0]):
+                raise ValueError
+            return seconds
+
+        try:
+            seconds = await context.render_scalar(timeout, duration)
+        except (TypeError, ValueError, OverflowError, KeyError) as error:
+            raise ValueError(f"Invalid callback completion.timeout: {timeout!r}") from error
+        if not isinstance(seconds, float) or not math.isfinite(seconds) or seconds < 0:
+            raise ValueError("Callback completion.timeout must be a finite non-negative duration")
+        return seconds
+
+    @classmethod
+    async def _wait_for_callback(cls, id: str, seconds: float) -> Any:
         loop = asyncio.get_running_loop()
         future = loop.create_future()
         timer = None

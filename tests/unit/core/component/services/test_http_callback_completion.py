@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from mindor.core.component.context import ComponentActionContext
 from mindor.core.component.services.http_client import HttpClientAction, HttpClientActionConfig
 from mindor.core.component.services.http_server import HttpServerAction, HttpServerActionConfig
 from mindor.core.listener.services.http_callback import HttpCallbackContext, HttpCallbackListener
@@ -36,16 +37,14 @@ def action(request):
     return make
 
 
-def context():
-    ctx = HttpCallbackContext({"limit": "1ms"}, {}, False, None)
-    ctx.register_source = Mock()
-    return ctx
+def context(limit="1ms"):
+    return ComponentActionContext("run", {"limit": limit})
 
 
-@pytest.mark.parametrize("timeout", [None, 0, "0s", "5m"])
+@pytest.mark.parametrize("timeout", [None, 0, "0s", "0e-5s", "5m", "${input.missing | 5m}"])
 async def test_default_id(action, pending, timeout):
     instance = action(**({} if timeout is None else {"timeout": timeout}))
-    assert instance.config.completion.timeout == timeout
+    assert instance.config.completion.timeout == (0 if timeout is None else timeout)
     task = asyncio.create_task(instance.run(context()))
     await asyncio.sleep(0)
     pending["__callback__"].set_result("done")
@@ -53,7 +52,7 @@ async def test_default_id(action, pending, timeout):
     assert not pending
 
 
-@pytest.mark.parametrize("timeout", [1e-8, 0.001, "${body.limit}"])
+@pytest.mark.parametrize("timeout", [1e-8, 0.001, "${input.limit}"])
 async def test_timeout(action, pending, timeout):
     with pytest.raises(TimeoutError, match="missing"):
         await asyncio.wait_for(action(wait_for="missing", timeout=timeout).run(context()), 1)
@@ -74,13 +73,91 @@ async def test_late_post_after_expiry(action, pending):
     assert not pending
 
 
-@pytest.mark.parametrize("timeout", [-1e-8, -1, "-2s", "bad", float("inf"), float("nan")])
-async def test_invalid_timeout(action, pending, timeout, monkeypatch):
-    register = Mock(side_effect=AssertionError)
-    monkeypatch.setattr(HttpCallbackListener, "register_pending_future", register)
+@pytest.mark.parametrize("timeout", [
+    -1e-8, -1, "-2s", "bad", float("inf"), float("nan"), "0.0000001s", "-0.0000001s",
+    "${response.limit | 30s}", "${input.missing}", "${input.limit | ${result.limit}}",
+])
+async def test_invalid_timeout(action, pending, timeout):
+    instance = action(timeout=timeout)
     with pytest.raises(ValueError, match="timeout"):
-        await action(timeout=timeout).run(context())
-    register.assert_not_called()
+        await asyncio.wait_for(instance.run(context()), 0.5)
+    instance.client.request.assert_not_awaited()
+    assert not pending
+
+
+@pytest.mark.parametrize("value", [True, False, None, [], "bad", "-1ms", float("inf"), float("nan")])
+async def test_invalid_input(action, pending, value):
+    instance = action(timeout="${input.limit}")
+    with pytest.raises(ValueError, match="timeout"):
+        await asyncio.wait_for(instance.run(context(value)), 0.5)
+    instance.client.request.assert_not_awaited()
+    assert not pending
+
+
+@pytest.mark.parametrize("value", [False, True, None])
+async def test_invalid_schema(action, value):
+    with pytest.raises(ValueError, match="timeout"):
+        action(timeout=value)
+
+
+async def test_preflight_is_per_invocation(action, pending):
+    instance = action(wait_for="${response.task_id}", timeout="${input.limit}")
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def submit(*args, **kwargs):
+        if not started.is_set():
+            started.set()
+            await resume.wait()
+            return {"task_id": "first"}
+        return {"task_id": "second"}
+
+    instance.client.request.side_effect = submit
+    ctx = context("1ms")
+    first = asyncio.create_task(instance.run(ctx))
+    await asyncio.wait_for(started.wait(), 1)
+    ctx.input["limit"] = "bad"
+    second = asyncio.create_task(instance.run(context(0)))
+    await asyncio.sleep(0)
+    assert set(pending) == {"second"}
+    resume.set()
+    with pytest.raises(TimeoutError, match="first"):
+        await asyncio.wait_for(first, 1)
+    pending["second"].set_result("done")
+    assert await second == "done"
+    assert not pending
+
+
+async def test_context_timeout(action, pending):
+    instance = action(timeout="${context.run_id}")
+    with pytest.raises(TimeoutError, match="__callback__"):
+        await asyncio.wait_for(instance.run(ComponentActionContext("1ms", {})), 1)
+    instance.client.request.assert_awaited_once()
+    assert not pending
+
+
+async def test_no_completion(action, pending):
+    original = action()
+    schema = type(original.config)
+    config = schema(path="/submit", timeout="30s") if schema is HttpClientActionConfig else schema(path="/submit")
+    instance = type(original)(None, config, original.client)
+    assert await instance.run(context()) == {}
+    original.client.request.assert_awaited_once()
+    if schema is HttpClientActionConfig:
+        assert original.client.request.await_args.kwargs["timeout"] == 30
+    assert not pending
+
+
+async def test_polling_response_timeout(action, pending):
+    original = action()
+    schema = type(original.config)
+    config = schema(path="/submit", completion=dict(
+        type="polling", path="/status", timeout="${response.limit}", interval=0, success_when=["200"],
+    ))
+    original.client.request.side_effect = [{"limit": "5m"}, ("ready", 200)]
+    instance = type(original)(None, config, original.client)
+    assert await asyncio.wait_for(instance.run(context()), 1) == "ready"
+    assert original.client.request.await_count == 2
+    assert not pending
 
 
 async def test_concurrent_waits(action, pending):

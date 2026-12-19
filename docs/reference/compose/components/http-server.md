@@ -231,7 +231,9 @@ component:
 |-------|------|---------|-------------|
 | `type` | string | **required** | Must be `callback` |
 | `wait_for` | string | `null` | Callback identifier to wait for |
-| `timeout` | number or string | `null` | Seconds or a duration such as `30s` or `5m` from callback registration. Zero or omission allows an unlimited wait. |
+| `timeout` | number or string | `0` | Seconds or a duration such as `30s` or `5m` from callback registration. Zero or omission allows an unlimited wait. |
+
+The action checks the timeout before sending the request. Use a fixed duration or an expression based on `input` or `context`, such as `${input.limit | 30s}`. A timeout cannot use `response`, even with a fallback. `wait_for` can use `${response.task_id}` after submission. Invalid, negative or nonfinite values and nonzero duration strings that round to zero are rejected.
 
 When the wait expires, the action raises `TimeoutError`. Use a unique ID for each attempt, including retries. A late callback can complete a new wait that reuses its ID. Waiters are local to the process that registered them.
 

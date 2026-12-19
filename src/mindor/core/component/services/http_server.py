@@ -77,9 +77,9 @@ class HttpServerPollingCompletion(HttpServerCompletion):
         return body
 
 class HttpServerCallbackCompletion(HttpServerCompletion):
-    async def run(self, context: ComponentActionContext, client: HttpClient) -> Any:
+    async def run(self, context: ComponentActionContext, client: HttpClient, seconds: float = 0) -> Any:
         callback_id = await context.render_scalar(self.config.wait_for, str, "__callback__")
-        return await HttpCallbackListener._wait_for_callback(callback_id, context, self.config.timeout)
+        return await HttpCallbackListener._wait_for_callback(callback_id, seconds)
 
 class HttpServerAction(ComponentAction):
     config: HttpServerActionConfig
@@ -110,6 +110,9 @@ class HttpServerAction(ComponentAction):
         raise ValueError(f"Unsupported http completion type: {self.config.completion.type}")
 
     async def run(self, context: ComponentActionContext) -> Any:
+        if isinstance(self.completion, HttpServerCallbackCompletion):
+            seconds = await HttpCallbackListener._resolve_timeout(context, self.completion.config.timeout)
+
         path    = await context.render_variable(self.config.path)
         method  = await context.render_variable(self.config.method)
         params  = await context.render_variable(self.config.params)
@@ -138,7 +141,10 @@ class HttpServerAction(ComponentAction):
         if self.completion:
             is_direct_output = not self.config.output or self.config.output == "${result}"
 
-            result = await self.completion.run(context, self.client)
+            if isinstance(self.completion, HttpServerCallbackCompletion):
+                result = await self.completion.run(context, self.client, seconds)
+            else:
+                result = await self.completion.run(context, self.client)
 
             if isinstance(result, HttpEventStreamResource):
                 async def _stream_chunk_generator(result=result, scope=f"stream:{id(result)}"):

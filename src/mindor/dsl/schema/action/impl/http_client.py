@@ -44,7 +44,7 @@ class HttpClientPollingCompletionConfig(HttpClientCommonCompletionConfig):
 class HttpClientCallbackCompletionConfig(HttpClientCommonCompletionConfig):
     type: Literal[HttpClientCompletionType.CALLBACK]
     wait_for: Optional[str] = Field(default=None, description="Callback identifier this request waits on for asynchronous completion.")
-    timeout: Optional[Union[str, StrictInt, StrictFloat]] = Field(default=None, description="Callback wait in seconds or a duration string. Omit or set to zero to wait indefinitely.")
+    timeout: Union[str, StrictInt, StrictFloat] = Field(default=0, description="Callback wait in seconds or a duration string. Omit or set to zero to wait indefinitely.")
 
 HttpClientCompletionConfig = Annotated[ 
     Union[

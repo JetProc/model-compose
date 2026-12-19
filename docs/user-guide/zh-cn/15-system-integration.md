@@ -1070,6 +1070,8 @@ workflow:
 
 `http-client` 和 `http-server` 的 `completion.timeout` 从注册回调时开始计时。可使用秒数或 `30s`、`5m` 等时长字符串。省略或设为 0 时将无限等待。超时会引发 `TimeoutError`。每次尝试（包括重试）都应使用唯一的 ID，以免迟到的回调完成其他请求。请将回调发送到注册它的进程。
 
+发送请求前会检查超时时间。可使用固定时长或仅引用 `input` 和 `context` 的表达式，例如 `${input.limit | 30s}`。即使提供默认值，超时时间也不能引用 `response`。`wait_for` 在提交后求值，可使用 `${response.task_id}`。无效值、负数、无穷大、NaN 以及舍入后为零的非零时长字符串都会被拒绝。
+
 **环境变量设置：**
 
 ```bash
