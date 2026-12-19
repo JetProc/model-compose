@@ -354,3 +354,71 @@ class TestJobGraphValidatorOrGroups:
         jobs = _jobs_from([_job("a"), _job("b", depends_on=[["a", "ghost"]])])
         errors = JobGraphValidator(jobs, "wf").validate()
         assert any("non-existent job 'ghost'" in e for e in errors)
+
+
+class TestNestedReferences:
+    @pytest.mark.parametrize("kind", ["for-each", "loop", "accumulate", "pipeline"])
+    @pytest.mark.parametrize("component", ["c1", "missing"])
+    def test_nested_component(self, kind, component):
+        leaf = {"component": component}
+        job = {"id": "outer", "type": kind, "input": []}
+        if kind == "pipeline":
+            job["steps"] = [leaf]
+            path = "steps[0]"
+        else:
+            job["do"] = leaf
+            path = "do"
+            if kind == "loop":
+                job["until"] = {"input": True, "value": True}
+
+        errors = WorkflowValidator(*_wf_and_components([job])).validate()
+        assert errors == ([] if component == "c1" else [
+            f"workflow 'wf'.job 'outer'.{path}.component: References non-existent component 'missing'"
+        ])
+
+    @pytest.mark.parametrize("multiple", [False, True])
+    def test_default_component_action(self, multiple):
+        components = [_shell_component("chosen", ["run"], default=multiple)]
+        if multiple:
+            components.insert(0, _shell_component("other", ["missing"]))
+        jobs = [
+            {"id": "top", "action": "missing"},
+            {"id": "pipe", "type": "pipeline", "steps": [{"action": "run"}, {"action": "missing"}]},
+        ]
+        errors = WorkflowValidator(*_wf_and_components(jobs, components)).validate()
+        assert errors == [
+            f"workflow 'wf'.job {path}.action: References non-existent action 'missing' on component 'chosen'"
+            for path in ("'top'", "'pipe'.steps[1]")
+        ]
+
+    def test_inline_component_actions(self):
+        job = {"id": "pipe", "type": "pipeline", "steps": [
+            {"component": _shell_component("local", ["run"]), "action": action}
+            for action in ("run", "missing")
+        ]}
+        assert WorkflowValidator(*_wf_and_components([job])).validate() == [
+            "workflow 'wf'.job 'pipe'.steps[1].action: References non-existent action 'missing' on component 'local'"
+        ]
+
+    @pytest.mark.parametrize("component, exit_code", [("c1", 0), ("missing", 1)])
+    def test_cli_deep_reference(self, tmp_path, component, exit_code):
+        import json
+        from click.testing import CliRunner
+        from mindor.cli.compose import compose_command
+
+        path = tmp_path / "model-compose.yml"
+        job = {"id": "outer", "type": "for-each", "input": [], "do": {
+            "type": "pipeline", "steps": [
+                {"component": "c1"},
+                {"type": "accumulate", "input": [], "do": {"component": component}},
+            ],
+        }}
+        path.write_text(json.dumps({
+            "controller": {"type": "http-server", "port": 8080},
+            "components": [_shell_component("c1")],
+            "workflows": [{"id": "wf", "jobs": [job]}],
+        }), encoding="utf-8")
+        result = CliRunner().invoke(compose_command, ["-f", str(path), "validate"])
+        assert result.exit_code == exit_code, result.output
+        if exit_code:
+            assert "job 'outer'.do.steps[1].do.component: References non-existent component 'missing'" in result.output

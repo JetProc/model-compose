@@ -76,7 +76,7 @@ components:
       span: ${input.spans}
       return_timestamp: true
 
-  - id: transcribe
+  - id: stt
     type: model
     task: speech-to-text
     driver: huggingface

@@ -1,13 +1,16 @@
 from typing import Dict, List, Set
 from mindor.dsl.schema.workflow import WorkflowConfig
 from mindor.dsl.schema.component import ComponentConfig
-from mindor.dsl.schema.job import JobConfig
-from mindor.dsl.schema.job.impl.component import ComponentJobConfig
+from mindor.dsl.schema.job import (
+    JobConfig, ComponentJobConfig, ForEachJobConfig, LoopJobConfig, AccumulateJobConfig, PipelineJobConfig
+)
+from mindor.core.component import ComponentResolver
+from mindor.core.component.base import ActionResolver
 
 class WorkflowValidator:
     def __init__(self, workflow: WorkflowConfig, components: List[ComponentConfig]):
         self.workflow: WorkflowConfig = workflow
-        self.components: Dict[str, ComponentConfig] = { component.id: component for component in components }
+        self.component_resolver = ComponentResolver(components)
         self.errors: List[str] = []
 
     def validate(self) -> List[str]:
@@ -15,8 +18,8 @@ class WorkflowValidator:
 
         if self.workflow.jobs:
             self._validate_duplicate_job_ids()
-            self._validate_component_references()
-            self._validate_action_references()
+            for job in self.workflow.jobs:
+                self._validate_job_references(job, f"workflow '{self.workflow.id}'.job '{job.id}'")
             self.errors.extend(JobGraphValidator(self.workflow.jobs, self.workflow.id).validate())
 
         return self.errors
@@ -36,62 +39,45 @@ class WorkflowValidator:
             else:
                 seen.add(job.id)
 
-    def _validate_component_references(self) -> None:
-        has_default_component = (
-            len(self.components) == 1 or any(component.default for component in self.components.values())
-        )
+    def _validate_job_references(self, job: JobConfig, path: str) -> None:
+        if isinstance(job, (ForEachJobConfig, LoopJobConfig, AccumulateJobConfig)):
+            self._validate_job_references(job.do, f"{path}.do")
+        elif isinstance(job, PipelineJobConfig):
+            for index, step in enumerate(job.steps):
+                self._validate_job_references(step, f"{path}.steps[{index}]")
+        elif isinstance(job, ComponentJobConfig):
+            self._validate_component_job(job, path)
 
-        for job in self.workflow.jobs:
-            if not isinstance(job, ComponentJobConfig):
-                continue
-
-            if not isinstance(job.component, str):
-                continue
-
-            if job.component == "__default__":
-                if not has_default_component:
+    def _validate_component_job(self, job: ComponentJobConfig, path: str) -> None:
+        component = job.component
+        if isinstance(component, str):
+            _, component = self.component_resolver.resolve(component, raise_on_error=False)
+            if component is None:
+                if job.component == "__default__":
                     self.errors.append(
-                        f"workflow '{self.workflow.id}'.job '{job.id}'.component: "
-                        f"Uses default component but multiple components exist "
+                        f"{path}.component: Uses default component but multiple components exist "
                         f"and none has 'default: true'"
                     )
-            else:
-                if job.component not in self.components:
+                else:
                     self.errors.append(
-                        f"workflow '{self.workflow.id}'.job '{job.id}'.component: "
-                        f"References non-existent component '{job.component}'"
+                        f"{path}.component: References non-existent component '{job.component}'"
                     )
+                return
 
-    def _validate_action_references(self) -> None:
-        for job in self.workflow.jobs:
-            if not isinstance(job, ComponentJobConfig):
-                continue
+        _, action = ActionResolver(component.actions).resolve(job.action, raise_on_error=False)
+        if action is not None:
+            return
 
-            if isinstance(job.component, str):
-                component = self.components.get(job.component)
-                if component is None:
-                    continue
-            else:
-                component = job.component
-
-            if job.action == "__default__":
-                has_default_action = (
-                    len(component.actions) == 1 or any(action.default for action in component.actions)
-                )
-                if not has_default_action:
-                    self.errors.append(
-                        f"workflow '{self.workflow.id}'.job '{job.id}'.action: "
-                        f"Uses default action but component '{component.id}' "
-                        f"has multiple actions and none has 'default: true'"
-                    )
-            else:
-                action_ids = { action.id for action in component.actions }
-                if job.action not in action_ids:
-                    self.errors.append(
-                        f"workflow '{self.workflow.id}'.job '{job.id}'.action: "
-                        f"References non-existent action '{job.action}' "
-                        f"on component '{component.id}'"
-                    )
+        if job.action == "__default__":
+            self.errors.append(
+                f"{path}.action: Uses default action but component '{component.id}' "
+                f"has multiple actions and none has 'default: true'"
+            )
+        else:
+            self.errors.append(
+                f"{path}.action: References non-existent action '{job.action}' "
+                f"on component '{component.id}'"
+            )
 
 class JobGraphValidator:
     def __init__(self, jobs: List[JobConfig], workflow_id: str):
