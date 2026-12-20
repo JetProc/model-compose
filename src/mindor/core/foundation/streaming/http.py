@@ -60,28 +60,31 @@ class HttpEventStreamResource(StreamResource):
         await self.source.close()
 
     async def _iterate_stream(self) -> AsyncIterator[bytes]:
-        buffer = bytearray()
+        pending = bytearray()
+        parts = []
+        after_cr = False
 
         async for chunk in self.source:
-            buffer += chunk.replace(b"\r\n", b"\n")
+            # A trailing CR already ended its line. Only its optional LF is pending.
+            if after_cr:
+                chunk = chunk.removeprefix(b"\n")
+            after_cr = chunk.endswith(b"\r")
 
-            while True:
-                pos = buffer.find(b"\n\n")
-                if pos < 0:
-                    break
+            for line in chunk.splitlines(keepends=True):
+                if not line.endswith((b"\r", b"\n")):
+                    pending.extend(line)
+                    continue
 
-                block, buffer = buffer[:pos], buffer[pos + 2:]
-                parts = []
+                line = line.rstrip(b"\r\n")
+                if pending:
+                    pending.extend(line)
+                    line, pending = pending, bytearray()
 
-                for line in block.split(b"\n"):
-                    if line.startswith(b"data:"):
-                        parts.append(line[6:] if line[5:6] == b" " else line[5:])
-                        continue
-                    if line == b"data":
-                        parts.append(b"")
-                        continue
-                    if line.startswith(b":"): # comment
-                        continue
-
-                if parts:
-                    yield b"\n".join(parts)
+                if not line:
+                    if parts:
+                        yield b"\n".join(parts)
+                        parts.clear()
+                elif line.startswith(b"data:"):
+                    parts.append(line[6:] if line[5:6] == b" " else line[5:])
+                elif line == b"data":
+                    parts.append(b"")
